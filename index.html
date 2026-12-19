@@ -1,0 +1,1440 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>簡易 3D 槍戰遊戲</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: "Microsoft JhengHei", "PingFang TC", sans-serif; color: #fff; }
+  canvas { display: block; }
+  /* 準星 */
+  #crosshair { position: fixed; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; pointer-events: none; display: none; }
+  #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #fff; box-shadow: 0 0 3px #000; }
+  #crosshair::before { left: 10px; top: 0; width: 2px; height: 22px; }
+  #crosshair::after { top: 10px; left: 0; height: 2px; width: 22px; }
+  #crosshair.hit::before, #crosshair.hit::after { background: #ff3b3b; }
+  #crosshair.ads { transform: scale(0.45); }
+  /* 開鏡時四周變暗，讓視線集中在中間 */
+  #scope { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(circle, transparent 42%, rgba(0,0,0,.6) 100%); }
+  /* 介面（血量、分數、彈藥） */
+  .hud { position: fixed; pointer-events: none; display: none; text-shadow: 0 0 4px #000; font-weight: bold; }
+  #hp-box { left: 20px; bottom: 20px; width: 240px; }
+  #hp-bar { height: 16px; background: rgba(0,0,0,.5); border: 2px solid #fff; margin-top: 4px; }
+  #hp-fill { height: 100%; width: 100%; background: #3ddc4a; transition: width .15s; }
+  #score-box { right: 20px; top: 16px; text-align: right; font-size: 22px; line-height: 1.5; }
+  #ammo-box { right: 20px; bottom: 20px; font-size: 34px; text-align: right; }
+  #message { left: 50%; top: 22%; transform: translateX(-50%); font-size: 30px; text-align: center; }
+  #damage { position: fixed; inset: 0; background: radial-gradient(transparent 40%, rgba(255,0,0,.7)); opacity: 0; pointer-events: none; transition: opacity .25s; }
+  /* 開始 / 暫停 / 結束畫面 */
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: flex; align-items: center; justify-content: center; text-align: center; }
+  #panel { max-width: 560px; padding: 24px; }
+  #panel h1 { font-size: 40px; margin: 0 0 12px; }
+  #panel p { font-size: 18px; line-height: 1.7; margin: 8px 0; }
+  #panel table { margin: 12px auto; border-collapse: collapse; font-size: 17px; }
+  #panel td { padding: 4px 14px; border-bottom: 1px solid #555; text-align: left; }
+  button { font-size: 22px; padding: 12px 36px; margin-top: 14px; border: 0; border-radius: 8px; background: #ff9f1a; color: #000; font-weight: bold; cursor: pointer; }
+  button:hover { background: #ffb84d; }
+</style>
+</head>
+<body>
+
+<div id="crosshair"></div>
+<div id="scope"></div>
+<div id="damage"></div>
+<div class="hud" id="hp-box">血量 <span id="hp-text">100</span><div id="hp-bar"><div id="hp-fill"></div></div></div>
+<div class="hud" id="score-box">分數：<span id="score">0</span><br>第 <span id="wave">1</span> 波　最高分：<span id="best">0</span></div>
+<div class="hud" id="ammo-box"><div id="weapon" style="font-size:18px">步槍</div><span id="ammo">12</span> / <span id="maxammo">12</span></div>
+<div class="hud" id="message"></div>
+
+<div id="overlay">
+  <div id="panel">
+    <h1 id="title">簡易 3D 槍戰</h1>
+    <p id="subtitle">擊倒紅色敵人，小心他們會開槍！<br>躲在掩體後面可以擋住子彈。</p>
+    <table>
+      <tr><td>W A S D</td><td>移動</td></tr>
+      <tr><td>滑鼠移動</td><td>轉動視角、瞄準</td></tr>
+      <tr><td>滑鼠左鍵</td><td>射擊（打頭 = 2 倍傷害）</td></tr>
+      <tr><td>滑鼠右鍵</td><td>步槍開鏡瞄準（移動變慢）</td></tr>
+      <tr><td>R</td><td>換彈</td></tr>
+      <tr><td>1 / 2 / 3</td><td>換武器（500 分加特林、1000 分雷射槍）</td></tr>
+      <tr><td>M</td><td>靜音 / 開聲音</td></tr>
+      <tr><td>Esc</td><td>暫停</td></tr>
+    </table>
+    <button id="startBtn">開始遊戲</button>
+    <p style="font-size:14px;color:#aaa">請使用電腦與滑鼠遊玩</p>
+  </div>
+</div>
+
+<!-- Three.js：負責畫 3D 畫面的函式庫 -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ======================================================
+// 一、基本設定（想調整遊戲難度，改這一區的數字就可以）
+// ======================================================
+const ARENA = 30;             // 場地大小（從中心到邊界的距離）
+const PLAYER_SPEED = 6;       // 玩家移動速度
+const PLAYER_RADIUS = 0.5;    // 玩家的碰撞半徑
+const GATLING_UNLOCK_SCORE = 500;   // 達到幾分就解鎖加特林
+const LASER_UNLOCK_SCORE = 1000;    // 達到幾分就解鎖雷射槍
+
+// 武器設定（想調整武器強度，改這裡）
+// maxAmmo 彈匣容量、fireDelay 兩發間隔（秒）、reload 換彈秒數、
+// damage 每發傷害（敵人血量 3）、spread 準星亂飄程度、moveMul 移動速度倍率
+const WEAPONS = {
+  rifle:   { name: "步槍",   maxAmmo: 12,  fireDelay: 0.18,  reload: 1.4, damage: 1,   spread: 0,    moveMul: 1 },
+  gatling: { name: "加特林", maxAmmo: 150, fireDelay: 0.055, reload: 2.6, damage: 0.5, spread: 0.03, moveMul: 0.8 },
+  // 雷射槍：沒有子彈限制，按住就持續發射。dps = 每秒對光束穿過的每個敵人造成多少傷害（敵人血量 3）
+  laser:   { name: "雷射槍", maxAmmo: Infinity, infinite: true, dps: 7, fireDelay: 0, reload: 0, damage: 0, spread: 0, moveMul: 0.9 }
+};
+const ENEMY_HP = 3;           // 敵人血量（身體打中扣 1，頭部扣 2）
+const KILLS_PER_WAVE = 8;     // 每打倒幾隻進入下一波
+const ENEMY_BULLET_SPEED = 16;   // 敵人子彈速度（越小越好躲）
+const ENEMY_BULLET_DAMAGE = 6;   // 被敵人子彈打到扣多少血
+const ENEMY_RANGE = 28;          // 敵人射程（超過這個距離不會開槍）
+const ADS_MOVE_MUL = 0.5;        // 開鏡時移動速度變成幾倍（0.5 = 一半）
+const FOV_NORMAL = 75, FOV_ADS = 45;   // 平常與開鏡時的視野角度（越小放大越多）
+const SHADOWS = true;            // 陰影開關：電腦比較慢、畫面卡的話改成 false
+
+// 場景裡的障礙物（掩體）：x,z 是中心位置，w 寬、d 深、h 高
+// type 是外觀種類：container 貨櫃、crate 木箱、barrier 水泥護欄、barrel 油桶
+const OBSTACLES = [
+  { type: "container", color: "#2f6fa8", x: -8,  z: -6,  w: 4, d: 2, h: 2.5 },
+  { type: "container", color: "#a83b32", x: 9,   z: -8,  w: 2, d: 5, h: 2.5 },
+  { type: "container", color: "#3c7a4a", x: 0,   z: -14, w: 6, d: 2, h: 3 },
+  { type: "container", color: "#4a5f7a", x: -14, z: 6,   w: 2, d: 6, h: 2.5 },
+  { type: "crate",     x: 12,  z: 8,   w: 4, d: 4, h: 2 },
+  { type: "crate",     x: 0,   z: 5,   w: 2, d: 2, h: 1.5 },
+  { type: "barrier",   x: -6,  z: 14,  w: 5, d: 2, h: 2.5 },
+  { type: "crate",     x: 18,  z: -18, w: 3, d: 3, h: 2 },
+  // 油桶（碰撞範圍用小方塊代替）
+  { type: "barrel", color: 0xb5382c, x: 3.2,  z: 6.6,  w: 0.9, d: 0.9, h: 1.2 },
+  { type: "barrel", color: 0xd9a21b, x: -11,  z: -6,   w: 0.9, d: 0.9, h: 1.2 },
+  { type: "barrel", color: 0x2f6fa8, x: 14.8, z: 3.5,  w: 0.9, d: 0.9, h: 1.2 },
+  { type: "barrel", color: 0xb5382c, x: -20,  z: 18,   w: 0.9, d: 0.9, h: 1.2 },
+  { type: "barrel", color: 0xd9a21b, x: 21,   z: 14,   w: 0.9, d: 0.9, h: 1.2 }
+];
+
+// ======================================================
+// 二、建立 3D 場景
+// ======================================================
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xd3e4f1, 30, 85);        // 遠處霧氣
+
+const camera = new THREE.PerspectiveCamera(FOV_NORMAL, innerWidth / innerHeight, 0.1, 220);
+camera.rotation.order = "YXZ";                       // 先左右轉、再上下看
+scene.add(camera);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = SHADOWS;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// ---------- 燈光 ----------
+scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x5a5348, 0.75));   // 天空光（上面偏藍、下面偏棕）
+const sun = new THREE.DirectionalLight(0xfff2dd, 0.8);             // 太陽
+sun.position.set(25, 40, 18);
+sun.castShadow = SHADOWS;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -42; sun.shadow.camera.right = 42;
+sun.shadow.camera.top = 42;   sun.shadow.camera.bottom = -42;
+sun.shadow.camera.near = 1;   sun.shadow.camera.far = 100;
+sun.shadow.bias = -0.0006;
+scene.add(sun);
+
+// ---------- 用 canvas 畫貼圖（不需要任何圖片檔） ----------
+function makeCanvas(size, draw) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  draw(c.getContext("2d"), size);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 8;
+  return t;
+}
+// 撒上小斑點，讓表面看起來粗糙一點
+function speckle(g, size, count, alpha) {
+  for (let i = 0; i < count; i++) {
+    const v = Math.random() < 0.5 ? 0 : 255;
+    g.fillStyle = "rgba(" + v + "," + v + "," + v + "," + alpha + ")";
+    g.fillRect(Math.random() * size, Math.random() * size, 2, 2);
+  }
+}
+
+// 水泥地板
+const floorTex = makeCanvas(128, (g, s) => {
+  g.fillStyle = "#6c7075"; g.fillRect(0, 0, s, s);
+  speckle(g, s, 1800, 0.06);
+  g.strokeStyle = "rgba(0,0,0,0.35)"; g.lineWidth = 3; g.strokeRect(0, 0, s, s);
+  g.strokeStyle = "rgba(255,255,255,0.06)"; g.lineWidth = 1; g.strokeRect(3, 3, s - 6, s - 6);
+});
+floorTex.repeat.set(ARENA / 2, ARENA / 2);
+
+// 木箱
+const crateTex = makeCanvas(128, (g, s) => {
+  g.fillStyle = "#b08850"; g.fillRect(0, 0, s, s);
+  g.fillStyle = "#9c7541"; for (let y = 0; y < s; y += 32) g.fillRect(0, y, s, 3);
+  speckle(g, s, 1200, 0.08);
+  g.strokeStyle = "#6f4f27"; g.lineWidth = 10; g.strokeRect(5, 5, s - 10, s - 10);
+  g.lineWidth = 8; g.beginPath(); g.moveTo(8, 8); g.lineTo(s - 8, s - 8); g.stroke();
+  g.fillStyle = "#33240f";
+  [[10, 10], [s - 14, 10], [10, s - 14], [s - 14, s - 14]].forEach(p => g.fillRect(p[0], p[1], 5, 5));
+});
+
+// 貨櫃（波浪鐵皮）
+function makeContainerTex(color) {
+  return makeCanvas(128, (g, s) => {
+    g.fillStyle = color; g.fillRect(0, 0, s, s);
+    for (let x = 0; x < s; x += 8) {
+      g.fillStyle = "rgba(0,0,0,0.28)"; g.fillRect(x, 0, 3, s);
+      g.fillStyle = "rgba(255,255,255,0.12)"; g.fillRect(x + 3, 0, 2, s);
+    }
+    g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, 0, s, 10); g.fillRect(0, s - 10, s, 10);
+    speckle(g, s, 900, 0.08);
+    g.fillStyle = "rgba(120,60,20,0.18)";
+    for (let i = 0; i < 6; i++) g.fillRect(Math.random() * s, 10, 3, 20 + Math.random() * 50);
+  });
+}
+
+// 水泥護欄（下方有黃黑警示線）
+const barrierTex = makeCanvas(128, (g, s) => {
+  g.fillStyle = "#9c9c97"; g.fillRect(0, 0, s, s);
+  speckle(g, s, 1800, 0.09);
+  g.fillStyle = "#f2c200"; g.fillRect(0, s - 28, s, 28);
+  g.fillStyle = "#111";
+  for (let x = -s; x < s * 2; x += 32) {
+    g.beginPath(); g.moveTo(x, s); g.lineTo(x + 16, s); g.lineTo(x + 44, s - 28); g.lineTo(x + 28, s - 28); g.closePath(); g.fill();
+  }
+  g.fillStyle = "rgba(0,0,0,0.25)"; g.fillRect(0, 0, s, 6);
+});
+barrierTex.wrapT = THREE.ClampToEdgeWrapping;
+
+// 圍牆
+const wallTex = makeCanvas(128, (g, s) => {
+  g.fillStyle = "#80868d"; g.fillRect(0, 0, s, s);
+  speckle(g, s, 1600, 0.07);
+  g.fillStyle = "#5d6369"; g.fillRect(0, 0, s, 12);
+  g.fillStyle = "#f2c200"; g.fillRect(0, s - 10, s, 10);
+  g.strokeStyle = "rgba(0,0,0,0.3)"; g.lineWidth = 2; g.strokeRect(0, 0, s, s);
+});
+
+// 遠方大樓（有窗戶）
+const buildingTex = makeCanvas(128, (g, s) => {
+  g.fillStyle = "#a9b4c0"; g.fillRect(0, 0, s, s);
+  for (let y = 8; y < s; y += 16) for (let x = 8; x < s; x += 16) {
+    g.fillStyle = Math.random() < 0.3 ? "#f1e4a8" : "#53667c";
+    g.fillRect(x, y, 8, 10);
+  }
+});
+
+// 天空（上深下淺的漸層）
+const skyTex = makeCanvas(256, (g, s) => {
+  const grad = g.createLinearGradient(0, 0, 0, s);
+  grad.addColorStop(0, "#2d63a8"); grad.addColorStop(0.35, "#6fa8e0");
+  grad.addColorStop(0.5, "#dbebf6"); grad.addColorStop(0.52, "#aab4b0"); grad.addColorStop(1, "#8d9690");
+  g.fillStyle = grad; g.fillRect(0, 0, s, s);
+});
+skyTex.wrapS = skyTex.wrapT = THREE.ClampToEdgeWrapping;
+
+// 幫方塊的六個面各做一份貼圖，並依面的大小調整重複次數（這樣貼圖才不會被拉長變形）
+function boxMaterials(baseTex, w, h, d, unit) {
+  function mat(fw, fh) {
+    const t = baseTex.clone();
+    t.needsUpdate = true;
+    t.repeat.set(Math.max(1, Math.round(fw / unit)), baseTex.wrapT === THREE.ClampToEdgeWrapping ? 1 : Math.max(1, Math.round(fh / unit)));
+    return new THREE.MeshLambertMaterial({ map: t });
+  }
+  const mx = mat(d, h), my = mat(w, d), mz = mat(w, h);
+  return [mx, mx, my, my, mz, mz];   // 右、左、上、下、前、後
+}
+
+// ---------- 天空與遠景 ----------
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(100, 24, 16),
+  new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+);
+scene.add(sky);
+
+for (let i = 0; i < 30; i++) {
+  const a = (i / 30) * Math.PI * 2 + Math.random() * 0.1;
+  const r = 46 + Math.random() * 14;
+  const w = 6 + Math.random() * 8, h = 8 + Math.random() * 22, d = 6 + Math.random() * 8;
+  const mats = boxMaterials(buildingTex, w, h, d, 6);
+  const tint = new THREE.Color().setHSL(0.6, 0.12, 0.5 + Math.random() * 0.2);
+  [mats[0], mats[2], mats[4]].forEach(m => m.color.copy(tint));
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mats);
+  b.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r);
+  b.rotation.y = -a;
+  scene.add(b);
+}
+
+// ---------- 地板 ----------
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(ARENA * 2, ARENA * 2),
+  new THREE.MeshLambertMaterial({ map: floorTex })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// 子彈會被擋住的東西（牆壁、障礙物）都放進這個清單
+const solidMeshes = [];
+
+function addSolid(mesh) {
+  mesh.castShadow = SHADOWS;
+  mesh.receiveShadow = SHADOWS;
+  scene.add(mesh);
+  solidMeshes.push(mesh);
+}
+
+// 四面圍牆
+function addWall(x, z, w, d) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), boxMaterials(wallTex, w, 4, d, 4));
+  m.position.set(x, 2, z);
+  addSolid(m);
+}
+addWall(0, -ARENA - 0.5, ARENA * 2 + 2, 1);
+addWall(0,  ARENA + 0.5, ARENA * 2 + 2, 1);
+addWall(-ARENA - 0.5, 0, 1, ARENA * 2);
+addWall( ARENA + 0.5, 0, 1, ARENA * 2);
+
+// 障礙物（依種類做出不同外觀）
+for (const o of OBSTACLES) {
+  if (o.type === "barrel") {
+    const bodyMat = new THREE.MeshLambertMaterial({ color: o.color });
+    const metalMat = new THREE.MeshLambertMaterial({ color: 0x3a3d42 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.2, 18), bodyMat);
+    body.position.set(o.x, 0.6, o.z);
+    addSolid(body);
+    [0.3, 0.9].forEach(y => {                       // 兩圈鐵箍
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.47, 0.47, 0.07, 18), metalMat);
+      ring.position.set(o.x, y, o.z);
+      addSolid(ring);
+    });
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.03, 18), metalMat);
+    lid.position.set(o.x, 1.2, o.z);
+    addSolid(lid);
+  } else {
+    let tex, unit = 2;
+    if (o.type === "crate") { tex = crateTex; unit = 1.5; }
+    else if (o.type === "barrier") { tex = barrierTex; }
+    else { tex = makeContainerTex(o.color); }
+    const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, o.h, o.d), boxMaterials(tex, o.w, o.h, o.d, unit));
+    m.position.set(o.x, o.h / 2, o.z);
+    addSolid(m);
+  }
+}
+
+// ---------- 玩家手上的槍（掛在攝影機上，所以會跟著視角移動） ----------
+const gun = new THREE.Group();
+const gunDark = new THREE.MeshLambertMaterial({ color: 0x2a2d31 });
+const gunGrey = new THREE.MeshLambertMaterial({ color: 0x4b5058 });
+const skinMat = new THREE.MeshLambertMaterial({ color: 0xe0ac69 });
+const sleeveMat = new THREE.MeshLambertMaterial({ color: 0x3d4a3a });
+function addBox(parent, w, h, d, x, y, z, mat) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+addBox(gun, 0.08, 0.11, 0.5, 0, 0, 0, gunDark);            // 槍身
+addBox(gun, 0.06, 0.04, 0.44, 0, 0.075, -0.02, gunGrey);   // 上蓋
+addBox(gun, 0.035, 0.035, 0.22, 0, 0.01, -0.36, gunGrey);  // 槍管
+addBox(gun, 0.02, 0.04, 0.02, 0, 0.12, -0.3, gunDark);     // 準星
+addBox(gun, 0.04, 0.03, 0.02, 0, 0.1, 0.2, gunDark);       // 照門
+addBox(gun, 0.06, 0.2, 0.08, 0, -0.15, 0.0, gunGrey);      // 彈匣
+const grip = addBox(gun, 0.07, 0.2, 0.09, 0, -0.14, 0.17, gunDark);   // 握把
+grip.rotation.x = 0.25;
+addBox(gun, 0.09, 0.09, 0.12, 0, -0.2, 0.2, skinMat);      // 右手
+addBox(gun, 0.1, 0.1, 0.5, 0.02, -0.22, 0.52, sleeveMat);  // 右手臂
+addBox(gun, 0.09, 0.09, 0.13, -0.01, -0.07, -0.16, skinMat); // 左手（托著槍管下方）
+addBox(gun, 0.1, 0.1, 0.5, -0.1, -0.17, 0.12, sleeveMat);  // 左手臂
+const gunFlash = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial({ color: 0xffdd55 }));
+gunFlash.position.set(0, 0.01, -0.52);
+gunFlash.visible = false;
+gun.add(gunFlash);
+const GUN_BASE = { x: 0.28, y: -0.24, z: -0.55 };
+const ADS_POS = { x: 0, y: -0.125, z: -0.42 };   // 開鏡時，槍移到畫面正中央
+gun.position.set(GUN_BASE.x, GUN_BASE.y, GUN_BASE.z);
+camera.add(gun);
+gun.userData = { base: GUN_BASE, flash: gunFlash, muzzle: new THREE.Vector3(0, 0.01, -0.5) };
+
+// ---------- 加特林（旋轉槍管機槍） ----------
+const gatlingGun = new THREE.Group();
+const gatlingSpinner = new THREE.Group();          // 會旋轉的槍管組
+const gatMetal = new THREE.MeshLambertMaterial({ color: 0x5a5f66 });
+const gatDark = new THREE.MeshLambertMaterial({ color: 0x23262a });
+const gatOlive = new THREE.MeshLambertMaterial({ color: 0x4f5b3a });
+addBox(gatlingGun, 0.16, 0.16, 0.32, 0, 0, 0.12, gatDark);          // 後方機身
+addBox(gatlingGun, 0.1, 0.1, 0.12, 0, 0, -0.1, gatMetal);          // 前方連接座
+addBox(gatlingGun, 0.03, 0.1, 0.24, 0, 0.13, 0.04, gatMetal);      // 提把
+addBox(gatlingGun, 0.15, 0.17, 0.22, 0.14, -0.08, 0.14, gatOlive); // 彈藥箱
+addBox(gatlingGun, 0.07, 0.2, 0.09, 0, -0.16, 0.2, gatDark);       // 握把
+addBox(gatlingGun, 0.1, 0.1, 0.12, 0, -0.24, 0.22, skinMat);       // 右手
+addBox(gatlingGun, 0.11, 0.11, 0.5, 0.02, -0.27, 0.55, sleeveMat); // 右手臂
+addBox(gatlingGun, 0.1, 0.1, 0.12, -0.02, -0.1, -0.12, skinMat);   // 左手（托住前方）
+addBox(gatlingGun, 0.11, 0.11, 0.5, -0.1, -0.2, 0.15, sleeveMat);  // 左手臂
+// 六根槍管圍成一圈，加上中心軸與兩個鐵環
+gatlingSpinner.position.set(0, 0, -0.3);
+addBox(gatlingSpinner, 0.05, 0.05, 0.6, 0, 0, -0.1, gatDark);
+for (let i = 0; i < 6; i++) {
+  const a = (i / 6) * Math.PI * 2;
+  addBox(gatlingSpinner, 0.028, 0.028, 0.6, Math.cos(a) * 0.05, Math.sin(a) * 0.05, -0.1, gatMetal);
+}
+[-0.38, -0.05].forEach(z => {
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.03, 16), gatDark);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.z = z;
+  gatlingSpinner.add(ring);
+});
+gatlingGun.add(gatlingSpinner);
+const gatlingFlash = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), new THREE.MeshBasicMaterial({ color: 0xffdd55 }));
+gatlingFlash.position.set(0, 0, -0.8);
+gatlingFlash.visible = false;
+gatlingGun.add(gatlingFlash);
+const GATLING_BASE = { x: 0.25, y: -0.3, z: -0.62 };
+gatlingGun.position.set(GATLING_BASE.x, GATLING_BASE.y, GATLING_BASE.z);
+gatlingGun.userData = { base: GATLING_BASE, flash: gatlingFlash, muzzle: new THREE.Vector3(0, 0, -0.78) };
+gatlingGun.visible = false;
+camera.add(gatlingGun);
+
+// ---------- 雷射槍（未來感能量武器） ----------
+const laserGun = new THREE.Group();
+const laserGlowMat = new THREE.MeshBasicMaterial({ color: 0x1aa0c0 });          // 發光零件（開火時會變亮）
+const LASER_IDLE = new THREE.Color(0x1aa0c0), LASER_FIRE = new THREE.Color(0xd8ffff);
+const laserBodyMat = new THREE.MeshLambertMaterial({ color: 0x1d2229 });
+const laserTrimMat = new THREE.MeshLambertMaterial({ color: 0x6b7480 });
+addBox(laserGun, 0.1, 0.13, 0.5, 0, 0, 0, laserBodyMat);                  // 主體
+addBox(laserGun, 0.08, 0.04, 0.3, 0, 0.085, 0.05, laserTrimMat);          // 上蓋
+addBox(laserGun, 0.07, 0.025, 0.36, 0, 0.11, 0.02, laserGlowMat);         // 上方發光條
+addBox(laserGun, 0.006, 0.03, 0.34, 0.053, 0, 0, laserGlowMat);           // 兩側發光條
+addBox(laserGun, 0.006, 0.03, 0.34, -0.053, 0, 0, laserGlowMat);
+addBox(laserGun, 0.055, 0.055, 0.34, 0, 0.005, -0.4, laserTrimMat);       // 發射管
+addBox(laserGun, 0.012, 0.012, 0.3, 0.045, 0.03, -0.4, laserGlowMat);     // 發射管光棱
+addBox(laserGun, 0.012, 0.012, 0.3, -0.045, 0.03, -0.4, laserGlowMat);
+addBox(laserGun, 0.06, 0.14, 0.1, 0, -0.12, 0.02, laserBodyMat);          // 能量電池
+addBox(laserGun, 0.04, 0.1, 0.02, 0, -0.12, -0.035, laserGlowMat);        // 電池發光窗
+const laserCore = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), laserGlowMat);   // 能量核心
+laserCore.position.set(0, 0.095, 0.15);
+laserGun.add(laserCore);
+const laserRings = new THREE.Group();                                      // 三個會旋轉的能量環
+laserRings.position.set(0, 0.005, -0.4);
+[-0.1, 0, 0.1].forEach(z => {
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.009, 8, 24), laserGlowMat);
+  ring.position.z = z;
+  laserRings.add(ring);
+  addBox(laserRings, 0.022, 0.022, 0.022, 0.06, 0, z, laserTrimMat);       // 環上的小凸塊（這樣旋轉時才看得出來）
+});
+laserGun.add(laserRings);
+const laserTip = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 8), laserGlowMat);    // 發射口鏡頭
+laserTip.position.set(0, 0.005, -0.58);
+laserGun.add(laserTip);
+const laserGrip = addBox(laserGun, 0.07, 0.2, 0.09, 0, -0.14, 0.2, laserBodyMat);         // 握把
+laserGrip.rotation.x = 0.25;
+addBox(laserGun, 0.09, 0.09, 0.12, 0, -0.2, 0.22, skinMat);               // 右手
+addBox(laserGun, 0.1, 0.1, 0.5, 0.02, -0.22, 0.54, sleeveMat);            // 右手臂
+addBox(laserGun, 0.09, 0.09, 0.13, -0.01, -0.07, -0.14, skinMat);         // 左手
+addBox(laserGun, 0.1, 0.1, 0.5, -0.1, -0.17, 0.12, sleeveMat);            // 左手臂
+const laserFlash = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8),
+  new THREE.MeshBasicMaterial({ color: 0xc8ffff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
+laserFlash.position.set(0, 0.005, -0.63);                                  // 發射口的光球
+laserFlash.visible = false;
+laserGun.add(laserFlash);
+laserGun.position.set(GUN_BASE.x, GUN_BASE.y, GUN_BASE.z);
+laserGun.userData = { base: GUN_BASE, flash: laserFlash, muzzle: new THREE.Vector3(0, 0.005, -0.63) };
+laserGun.visible = false;
+camera.add(laserGun);
+
+// ---------- 雷射光束（三層疊起來：白色亮芯 + 青色光暈 + 藍色外暈，用「疊加混色」做出發光感） ----------
+const beamGroup = new THREE.Group();
+beamGroup.visible = false;
+scene.add(beamGroup);
+function beamLayer(radius, color, opacity) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 12, 1, true),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+  m.userData.r = radius;
+  beamGroup.add(m);
+  return m;
+}
+const beamLayers = [beamLayer(0.025, 0xffffff, 1), beamLayer(0.07, 0x33e8ff, 0.5), beamLayer(0.16, 0x0080ff, 0.2)];
+const impactGlow = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12),     // 光束打到牆壁的光球
+  new THREE.MeshBasicMaterial({ color: 0x66f0ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+impactGlow.visible = false;
+scene.add(impactGlow);
+const laserLight = new THREE.PointLight(0x33e8ff, 0, 10);                     // 光束打到的地方會照亮周圍（平常亮度為 0）
+scene.add(laserLight);
+
+// ======================================================
+// 三、遊戲狀態
+// ======================================================
+let state = "menu";            // menu 選單 / playing 遊玩中 / paused 暫停 / over 結束
+const clock = new THREE.Clock();
+const player = { x: 0, z: 20, yaw: 0, pitch: 0, hp: 100 };
+let enemies = [];
+let dying = [];                // 正在倒下的敵人
+let effects = [];              // 子彈軌跡、命中火花等短暫特效
+let score = 0, kills = 0, wave = 1;
+let weaponKey = "rifle", gatlingUnlocked = false, laserUnlocked = false, spin = 0;   // 目前武器、解鎖狀況、加特林槍管轉速（0~1）
+let laserOn = false, laserHeld = 0, laserCharge = 0, laserHitting = false, laserImpact = false, laserSparkT = 0;   // 雷射槍狀態
+let ammoStore = { rifle: WEAPONS.rifle.maxAmmo, gatling: WEAPONS.gatling.maxAmmo, laser: Infinity };   // 兩把武器各自的子彈
+let ammo = WEAPONS.rifle.maxAmmo, reloading = false, reloadEnd = 0;
+const W = () => WEAPONS[weaponKey];                                 // 目前武器的設定
+const cur = () => (weaponKey === "rifle" ? gun : weaponKey === "gatling" ? gatlingGun : laserGun);       // 目前手上的槍模型
+let firing = false, nextShot = 0, spawnTimer = 0, msgUntil = 0, recoil = 0;
+let playerMoving = false, bobT = 0, gunPose = 0;
+let aimHeld = false, ads = 0;   // 是否按住右鍵、開鏡程度（0 = 沒開鏡，1 = 完全開鏡）
+let best = 0;
+try { best = parseInt(localStorage.getItem("fps-best") || "0", 10) || 0; } catch (e) {}
+
+let noLock = false;            // 若瀏覽器不允許鎖定滑鼠，就改用一般滑鼠模式
+const keys = {};
+const $ = id => document.getElementById(id);
+
+// ======================================================
+// 四、碰撞：不讓人或敵人穿過牆壁與障礙物
+// ======================================================
+function collide(pos, radius) {
+  // 場地邊界
+  pos.x = Math.max(-ARENA + radius, Math.min(ARENA - radius, pos.x));
+  pos.z = Math.max(-ARENA + radius, Math.min(ARENA - radius, pos.z));
+  // 障礙物（找出方塊上離角色最近的點，太近就推開）
+  for (const o of OBSTACLES) {
+    const nx = Math.max(o.x - o.w / 2, Math.min(pos.x, o.x + o.w / 2));
+    const nz = Math.max(o.z - o.d / 2, Math.min(pos.z, o.z + o.d / 2));
+    let dx = pos.x - nx, dz = pos.z - nz;
+    const dist = Math.hypot(dx, dz);
+    if (dist < radius) {
+      if (dist === 0) { dx = 1; dz = 0; }            // 剛好在方塊裡面的特殊情況
+      const d = Math.hypot(dx, dz);
+      pos.x = nx + (dx / d) * radius;
+      pos.z = nz + (dz / d) * radius;
+    }
+  }
+}
+
+// ======================================================
+// 五、敵人（有頭盔、身體、手臂、腿，手上拿著槍）
+// ======================================================
+// 敵人的各個零件形狀（所有敵人共用，節省記憶體）
+const EG = {
+  torso:  new THREE.BoxGeometry(0.85, 0.8, 0.45),
+  vest:   new THREE.BoxGeometry(0.89, 0.55, 0.5),
+  belt:   new THREE.BoxGeometry(0.87, 0.1, 0.48),
+  head:   new THREE.SphereGeometry(0.24, 16, 12),
+  helmet: new THREE.SphereGeometry(0.29, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
+  glasses:new THREE.BoxGeometry(0.4, 0.07, 0.06),
+  arm:    new THREE.BoxGeometry(0.16, 0.7, 0.16).translate(0, -0.35, 0),   // 轉軸在肩膀
+  hand:   new THREE.BoxGeometry(0.14, 0.14, 0.14),
+  leg:    new THREE.BoxGeometry(0.3, 0.8, 0.32).translate(0, -0.4, 0),    // 轉軸在髖部
+  boot:   new THREE.BoxGeometry(0.32, 0.14, 0.44),
+  gunBody:   new THREE.BoxGeometry(0.1, 0.14, 0.6),
+  gunBarrel: new THREE.BoxGeometry(0.05, 0.05, 0.3),
+  gunMag:    new THREE.BoxGeometry(0.08, 0.24, 0.1),
+  gunStock:  new THREE.BoxGeometry(0.08, 0.16, 0.22),
+  gunSight:  new THREE.BoxGeometry(0.03, 0.05, 0.03),
+  flash:  new THREE.SphereGeometry(0.12, 8, 6)
+};
+const FLASH_MAT = new THREE.MeshBasicMaterial({ color: 0xffdd55 });
+const SHIRT_COLORS = [0xb83227, 0xc0392b, 0xa5281b, 0xd2542a];
+const SKIN_COLORS = [0xf1c27d, 0xe0ac69, 0xc68642, 0x8d5524];
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+function spawnEnemy() {
+  // 在離玩家夠遠的地方隨機出生
+  let x = 0, z = 0;
+  for (let i = 0; i < 12; i++) {
+    x = (Math.random() * 2 - 1) * (ARENA - 2);
+    z = (Math.random() * 2 - 1) * (ARENA - 2);
+    if (Math.hypot(x - player.x, z - player.z) > 15) break;
+  }
+  const mk = c => new THREE.MeshLambertMaterial({ color: c });
+  const M = {
+    shirt: mk(pick(SHIRT_COLORS)), vest: mk(0x2d3436), pants: mk(0x3b3a46), skin: mk(pick(SKIN_COLORS)),
+    helmet: mk(0x4b5320), black: mk(0x111111), gun: mk(0x25282b), boots: mk(0x1b1b1b)
+  };
+  const parts = [];                                   // 所有會被子彈打到的零件
+  const group = new THREE.Group();                    // group 負責位置與面向
+  const model = new THREE.Group();                    // model 是人物本體（走路、倒下的動畫用）
+  group.add(model);
+  function add(parent, geo, mat, x, y, z) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.castShadow = SHADOWS;
+    parent.add(m);
+    parts.push(m);
+    return m;
+  }
+
+  // 腿（分開的兩隻，走路時會前後擺動）
+  const legL = new THREE.Group(); legL.position.set(0.2, 0.85, 0); model.add(legL);
+  const legR = new THREE.Group(); legR.position.set(-0.2, 0.85, 0); model.add(legR);
+  [legL, legR].forEach(l => { add(l, EG.leg, M.pants, 0, 0, 0); add(l, EG.boot, M.boots, 0, -0.78, 0.06); });
+  // 身體
+  add(model, EG.torso, M.shirt, 0, 1.28, 0);
+  add(model, EG.vest, M.vest, 0, 1.34, 0.02);
+  add(model, EG.belt, M.black, 0, 0.9, 0);
+  // 頭（頭、頭盔、墨鏡都算「頭部」，打到有 2 倍傷害）
+  const head = add(model, EG.head, M.skin, 0, 1.95, 0);
+  const helmet = add(model, EG.helmet, M.helmet, 0, 1.97, 0);
+  const glasses = add(model, EG.glasses, M.black, 0, 1.96, 0.2);
+  head.userData.isHead = helmet.userData.isHead = glasses.userData.isHead = true;
+  // 兩隻手臂：往前伸並向內靠，握住槍
+  for (const side of [1, -1]) {
+    const arm = new THREE.Group();
+    arm.position.set(0.52 * side, 1.62, 0.02);
+    arm.rotation.order = "YXZ";
+    arm.rotation.set(-1.25, -0.62 * side, 0);
+    model.add(arm);
+    add(arm, EG.arm, M.shirt, 0, 0, 0);
+    add(arm, EG.hand, M.skin, 0, -0.74, 0);
+  }
+  // 槍（步槍）
+  const gunG = new THREE.Group();
+  gunG.position.set(0, 1.42, 0.62);
+  model.add(gunG);
+  add(gunG, EG.gunBody, M.gun, 0, 0, 0.05);
+  add(gunG, EG.gunBarrel, M.gun, 0, 0.01, 0.5);
+  add(gunG, EG.gunMag, M.gun, 0, -0.16, 0.08);
+  add(gunG, EG.gunStock, M.gun, 0, -0.02, -0.35);
+  add(gunG, EG.gunSight, M.gun, 0, 0.09, 0.45);
+  const flash = new THREE.Mesh(EG.flash, FLASH_MAT);   // 槍口火光
+  flash.position.set(0, 0.01, 0.72);
+  flash.visible = false;
+  gunG.add(flash);
+
+  group.position.set(x, 0, z);
+  scene.add(group);
+
+  const e = {
+    group, model, legL, legR, flash, parts, mats: Object.values(M),
+    hp: ENEMY_HP, x, z, lastAttack: 0, flashUntil: 0, shotUntil: 0, phase: Math.random() * 6,
+    stopDist: 5 + Math.random() * 7,                         // 每隻敵人喜歡停在不同距離開槍
+    nextShot: clock.getElapsedTime() + 1.5 + Math.random()   // 出生後 1.5 秒以上才會第一次開槍
+  };
+  parts.forEach(p => (p.userData.enemy = e));
+  enemies.push(e);
+}
+
+// 完全移除敵人（把用到的材質也釋放掉）
+function removeEnemy(e) {
+  scene.remove(e.group);
+  e.mats.forEach(m => m.dispose());
+  enemies = enemies.filter(x => x !== e);
+}
+
+// 被打倒：先變成「倒下中」，播放倒地動畫，之後才消失
+function killEnemy(e) {
+  enemies = enemies.filter(x => x !== e);
+  e.mats.forEach(m => m.emissive.setHex(0x000000));
+  e.flash.visible = false;
+  dying.push({ e, t: 0 });
+}
+
+function updateDying(dt) {
+  dying = dying.filter(d => {
+    d.t += dt;
+    const k = Math.min(d.t / 0.35, 1);
+    d.e.model.rotation.x = -k * Math.PI / 2;       // 往後倒
+    d.e.model.position.y = 0.25 * k;
+    if (d.t > 1.3) { removeEnemy(d.e); return false; }
+    return true;
+  });
+}
+
+// 敵人看得到玩家嗎？（中間沒有牆壁或掩體擋住）
+function hasLineOfSight(e) {
+  const from = new THREE.Vector3(e.x, 1.4, e.z);
+  const to = new THREE.Vector3(player.x, 1.4, player.z);
+  const dir = to.clone().sub(from);
+  const dist = dir.length();
+  dir.normalize();
+  raycaster.set(from, dir);
+  raycaster.far = dist;
+  const blocked = raycaster.intersectObjects(solidMeshes, false).length > 0;
+  raycaster.far = Infinity;
+  return !blocked;
+}
+
+function updateEnemies(dt, now) {
+  const speed = Math.min(2.2 + wave * 0.35, 5);
+  const fireInterval = Math.max(1.1, 2.4 - wave * 0.2);   // 波數越高，開槍越頻繁
+  for (const e of enemies) {
+    const dx = player.x - e.x, dz = player.z - e.z;
+    const dist = Math.hypot(dx, dz);
+    const los = hasLineOfSight(e);
+    e.group.rotation.y = Math.atan2(dx, dz);          // 面向玩家
+
+    // 距離還遠、或被掩體擋住時就往玩家靠近；看得到而且距離夠近就站著開槍
+    let moved = false;
+    if ((dist > e.stopDist || !los) && dist > 1.4) {
+      e.x += (dx / dist) * speed * dt;
+      e.z += (dz / dist) * speed * dt;
+      collide(e, 0.5);
+      e.group.position.set(e.x, 0, e.z);
+      moved = true;
+    }
+    // 走路動畫：兩隻腿前後擺動，身體微微上下晃
+    if (moved) {
+      e.phase += dt * speed * 2.6;
+      const sw = Math.sin(e.phase) * 0.7;
+      e.legL.rotation.x = sw;
+      e.legR.rotation.x = -sw;
+      e.model.position.y = Math.abs(Math.cos(e.phase)) * 0.04;
+    } else {
+      e.legL.rotation.x *= 0.8;
+      e.legR.rotation.x *= 0.8;
+      e.model.position.y *= 0.8;
+    }
+    // 開槍
+    if (los && dist < ENEMY_RANGE && now >= e.nextShot) {
+      enemyShoot(e);
+      e.shotUntil = now + 0.1;
+      e.nextShot = now + fireInterval * (0.7 + Math.random() * 0.6);
+    }
+    // 貼身時也會用力攻擊
+    if (dist <= 1.4 && now - e.lastAttack > 1) {
+      e.lastAttack = now;
+      hurtPlayer(10);
+    }
+    // 被打到閃白光；開槍時槍口有火光、身體閃橘光
+    e.flash.visible = now < e.shotUntil;
+    const col = now < e.flashUntil ? (e.flashCol || 0xffffff) : now < e.shotUntil ? 0x663000 : 0x000000;
+    e.mats.forEach(m => m.emissive.setHex(col));
+  }
+}
+
+// ---------- 敵人的子彈 ----------
+let enemyBullets = [];
+
+function enemyShoot(e) {
+  e.group.updateMatrixWorld(true);
+  const from = new THREE.Vector3();
+  e.flash.getWorldPosition(from);                      // 子彈從槍口飛出來
+  const to = new THREE.Vector3(player.x, 1.2, player.z);
+  // 加入瞄準誤差：波數越高越準，但永遠不會百發百中
+  const spread = Math.max(0.6, 1.8 - wave * 0.12);
+  to.x += (Math.random() * 2 - 1) * spread;
+  to.y += (Math.random() * 2 - 1) * 0.4;
+  to.z += (Math.random() * 2 - 1) * spread;
+  const vel = to.sub(from).normalize().multiplyScalar(ENEMY_BULLET_SPEED);
+
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3322 }));
+  mesh.position.copy(from);
+  scene.add(mesh);
+  enemyBullets.push({ mesh, vel, life: 4 });
+  // 離越近聲音越大，方向會反映在左右聲道
+  playEnemyShot(e.x - player.x, e.z - player.z, Math.hypot(e.x - player.x, e.z - player.z));
+}
+
+function removeEnemyBullet(b) {
+  scene.remove(b.mesh);
+  b.mesh.geometry.dispose();
+  b.mesh.material.dispose();
+}
+
+// 子彈這一幀走過的線段，離玩家有多近？（避免子彈太快直接穿過去）
+function segmentDistance(a, b, p) {
+  const ab = b.clone().sub(a);
+  const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / ab.lengthSq() || 0));
+  return a.clone().add(ab.multiplyScalar(t)).distanceTo(p);
+}
+
+function updateEnemyBullets(dt) {
+  const target = new THREE.Vector3(player.x, 1.1, player.z);   // 玩家身體的位置
+  enemyBullets = enemyBullets.filter(b => {
+    const prev = b.mesh.position.clone();
+    b.mesh.position.addScaledVector(b.vel, dt);
+    b.life -= dt;
+    const p = b.mesh.position;
+    let remove = b.life <= 0;
+    // 打到玩家
+    if (!remove && segmentDistance(prev, p, target) < 0.65) {
+      hurtPlayer(ENEMY_BULLET_DAMAGE);
+      remove = true;
+    }
+    // 打到牆壁或掩體
+    if (!remove && (Math.abs(p.x) > ARENA || Math.abs(p.z) > ARENA || p.y < 0)) remove = true;
+    if (!remove) {
+      for (const o of OBSTACLES) {
+        if (Math.abs(p.x - o.x) < o.w / 2 && Math.abs(p.z - o.z) < o.d / 2 && p.y < o.h) { remove = true; break; }
+      }
+    }
+    if (remove) removeEnemyBullet(b);
+    return !remove;
+  });
+}
+
+function updateSpawning(dt) {
+  spawnTimer -= dt;
+  const maxEnemies = 3 + wave * 2;
+  const interval = Math.max(0.7, 2.6 - wave * 0.3);
+  if (spawnTimer <= 0 && enemies.length < maxEnemies) {
+    spawnEnemy();
+    spawnTimer = interval;
+  }
+}
+
+// ======================================================
+// 六、玩家：移動、射擊、換彈
+// ======================================================
+function updatePlayer(dt) {
+  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);   // 前方
+  const rx = Math.cos(player.yaw),  rz = -Math.sin(player.yaw);   // 右方
+  let mx = 0, mz = 0;
+  if (keys.KeyW) { mx += fx; mz += fz; }
+  if (keys.KeyS) { mx -= fx; mz -= fz; }
+  if (keys.KeyD) { mx += rx; mz += rz; }
+  if (keys.KeyA) { mx -= rx; mz -= rz; }
+  const len = Math.hypot(mx, mz);
+  playerMoving = len > 0;
+  if (len > 0) {
+    player.x += (mx / len) * PLAYER_SPEED * W().moveMul * (1 - (1 - ADS_MOVE_MUL) * ads) * dt;
+    player.z += (mz / len) * PLAYER_SPEED * W().moveMul * (1 - (1 - ADS_MOVE_MUL) * ads) * dt;
+    collide(player, PLAYER_RADIUS);
+  }
+  camera.position.set(player.x, 1.6, player.z);
+  camera.rotation.y = player.yaw;
+  camera.rotation.x = player.pitch;
+}
+
+const raycaster = new THREE.Raycaster();
+
+function shoot(now) {
+  const w = W();
+  const g = cur();
+  ammo--;
+  nextShot = now + w.fireDelay;
+  recoil = weaponKey === "rifle" ? 0.08 : 0.025;
+  g.userData.flash.visible = true;
+  setTimeout(() => (g.userData.flash.visible = false), 40);
+  if (weaponKey === "rifle") playRifleShot(); else playGatlingShot();
+
+  // 從畫面正中間（準星）射出一條看不見的射線；加特林會有一點亂飄的誤差
+  raycaster.setFromCamera({ x: (Math.random() * 2 - 1) * w.spread, y: (Math.random() * 2 - 1) * w.spread }, camera);
+  const targets = solidMeshes.concat(enemies.flatMap(e => e.parts));
+  const hits = raycaster.intersectObjects(targets, false);
+  let endPoint = camera.position.clone().add(raycaster.ray.direction.clone().multiplyScalar(60));
+
+  if (hits.length > 0) {
+    const hit = hits[0];                        // 只看最近的那個東西
+    endPoint = hit.point;
+    const enemy = hit.object.userData.enemy;
+    if (enemy) {
+      hitEnemy(enemy, !!hit.object.userData.isHead, now, w.damage);
+    } else {
+      addSpark(hit.point, 0xffee88);            // 打到牆壁：火花
+      if (weaponKey === "rifle" || Math.random() < 0.25) playRicochet();
+    }
+  }
+  addTracer(endPoint, now);
+  updateHUD();
+  if (ammo === 0) startReload(now);
+}
+
+function hitEnemy(e, isHead, now, damage) {
+  e.hp -= (isHead ? 2 : 1) * damage;
+  e.flashUntil = now + 0.08;
+  e.flashCol = 0xffffff;
+  playHit(isHead);
+  const ch = $("crosshair");
+  ch.classList.add("hit");
+  setTimeout(() => ch.classList.remove("hit"), 100);
+  if (e.hp <= 0.001) killRewards(e, isHead, now);
+}
+
+// 擊倒敵人後：加分、回血、播放倒地、判斷是否進入下一波或解鎖新武器
+function killRewards(e, isHead, now) {
+  score += isHead ? 20 : 10;
+  kills++;
+  player.hp = Math.min(100, player.hp + 3);   // 擊倒敵人回復一點血
+  killEnemy(e);
+  playKill();
+  const newWave = 1 + Math.floor(kills / KILLS_PER_WAVE);
+  if (newWave > wave) {
+    wave = newWave;
+    showMessage("第 " + wave + " 波！敵人變多變快了", now);
+  }
+  checkUnlock(now);
+  updateHUD();
+}
+
+// ---------- 雷射槍 ----------
+// 光束持續造成傷害（每秒 dps），穿過的敵人都會受傷，但會被牆壁與障礙物擋住
+function laserDamage(e, isHead, amount, now) {
+  e.hp -= amount * (isHead ? 2 : 1);
+  e.flashUntil = now + 0.1;
+  e.flashCol = 0x33e8ff;                        // 被雷射打到：身體發出青色光
+  if (e.hp <= 0.001) killRewards(e, isHead, now);
+}
+
+function fireLaser(dt, now) {
+  raycaster.setFromCamera({ x: 0, y: 0 }, camera);
+  const targets = solidMeshes.concat(enemies.flatMap(e => e.parts));
+  const hits = raycaster.intersectObjects(targets, false);          // 已經依距離由近到遠排好
+  let endPoint = camera.position.clone().add(raycaster.ray.direction.clone().multiplyScalar(70));
+  let hitSolid = false;
+  const struck = new Map();                                          // 光束穿過的敵人（敵人 → 有沒有打到頭）
+  for (const h of hits) {
+    const en = h.object.userData.enemy;
+    if (en) struck.set(en, struck.get(en) || !!h.object.userData.isHead);   // 是敵人：穿過去，繼續往後找
+    else { endPoint = h.point.clone(); hitSolid = true; break; }            // 是牆壁或障礙物：光束到此為止
+  }
+  for (const [en, head] of struck) laserDamage(en, head, W().dps * dt, now);
+  laserHitting = struck.size > 0;
+  $("crosshair").classList.toggle("hit", laserHitting);
+
+  const g = cur();
+  const start = g.userData.muzzle.clone();
+  g.localToWorld(start);
+  updateBeam(start, endPoint, now);
+
+  laserImpact = hitSolid;
+  if (hitSolid) {
+    impactGlow.position.copy(endPoint).addScaledVector(raycaster.ray.direction, -0.06);
+    laserLight.position.copy(impactGlow.position);
+    laserSparkT -= dt;
+    if (laserSparkT <= 0) { addSpark(endPoint, 0x99f7ff); laserSparkT = 0.05; }   // 擊中處不斷噴出火花
+  }
+}
+
+// 把光束的圓柱體放到「槍口 → 終點」之間，並讓它隨時間微微閃動
+function updateBeam(start, end, t) {
+  const dir = end.clone().sub(start);
+  const len = dir.length();
+  if (len < 0.01) return;
+  dir.normalize();
+  beamGroup.position.copy(start).addScaledVector(dir, len / 2);
+  beamGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  const pulse = 1 + 0.25 * Math.sin(t * 60) + (Math.random() - 0.5) * 0.15;
+  beamLayers.forEach((m, i) => {
+    const r = m.userData.r * (i === 0 ? 1 : pulse);
+    m.scale.set(r, len, r);
+  });
+}
+
+// 每一幀更新雷射的外觀：光束顯示、擊中光球、槍身發光、能量環旋轉
+function updateLaserVisuals(dt, now) {
+  laserCharge += ((laserOn ? 1 : 0) - laserCharge) * Math.min(1, dt * 8);
+  beamGroup.visible = laserOn;
+  impactGlow.visible = laserOn && laserImpact;
+  laserLight.intensity = laserOn && laserImpact ? 1.8 + Math.random() * 0.6 : 0;
+  if (impactGlow.visible) impactGlow.scale.setScalar((1 + 0.3 * Math.sin(now * 50)) * (0.8 + Math.random() * 0.3));
+  laserFlash.visible = laserOn;
+  if (laserOn) laserFlash.scale.setScalar(0.8 + Math.random() * 0.8);
+  const k = Math.max(0, Math.min(1, laserCharge + 0.1 * Math.sin(now * 4)));   // 平常也會輕微呼吸閃爍
+  laserGlowMat.color.copy(LASER_IDLE).lerp(LASER_FIRE, k);
+  laserRings.rotation.z += dt * (1.5 + laserCharge * 14);
+  laserRings.scale.setScalar(1 + laserCharge * 0.12 * Math.sin(now * 40));
+}
+
+// 解鎖新武器：500 分加特林、1000 分雷射槍，解鎖時自動換上
+function checkUnlock(now) {
+  if (!gatlingUnlocked && score >= GATLING_UNLOCK_SCORE) {
+    gatlingUnlocked = true;
+    switchWeapon("gatling", now);
+    showMessage("解鎖加特林！（按 1 / 2 / 3 切換武器）", now, 4);
+  }
+  if (!laserUnlocked && score >= LASER_UNLOCK_SCORE) {
+    laserUnlocked = true;
+    switchWeapon("laser", now);
+    showMessage("解鎖雷射槍！沒有子彈限制，按住左鍵持續發射", now, 4);
+  }
+}
+
+// 換武器：先記住目前武器剩幾發子彈，再換成另一把
+function switchWeapon(key, now) {
+  if (key === weaponKey) return;
+  ammoStore[weaponKey] = ammo;
+  weaponKey = key;
+  ammo = ammoStore[key];
+  reloading = false;
+  gun.visible = key === "rifle";
+  gatlingGun.visible = key === "gatling";
+  laserGun.visible = key === "laser";
+  showMessage("換成" + WEAPONS[key].name, now, 1.2);
+  updateHUD();
+}
+
+function startReload(now) {
+  if (reloading || ammo === W().maxAmmo) return;
+  reloading = true;
+  reloadEnd = now + W().reload;
+  showMessage("換彈中…", now, W().reload);
+  playReload(true);
+  updateHUD();
+}
+
+function hurtPlayer(amount) {
+  if (state !== "playing") return;
+  player.hp -= amount;
+  playHurt();
+  $("damage").style.opacity = 1;
+  setTimeout(() => ($("damage").style.opacity = 0), 150);
+  updateHUD();
+  if (player.hp <= 0) gameOver();
+}
+
+// ======================================================
+// 七、特效（軌跡、火花）
+// ======================================================
+function addTracer(end, now) {
+  const g = cur();
+  const start = g.userData.muzzle.clone();
+  g.localToWorld(start);
+  const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
+  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xffee88 }));
+  scene.add(line);
+  effects.push({ obj: line, until: now + 0.05 });
+}
+
+function addSpark(point, color) {
+  const s = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), new THREE.MeshBasicMaterial({ color }));
+  s.position.copy(point);
+  scene.add(s);
+  effects.push({ obj: s, until: clock.getElapsedTime() + 0.12 });
+}
+
+function updateEffects(now) {
+  effects = effects.filter(f => {
+    if (now < f.until) return true;
+    scene.remove(f.obj);
+    f.obj.geometry.dispose();
+    f.obj.material.dispose();
+    return false;
+  });
+}
+
+// ======================================================
+// 八、音效（全部用程式即時「合成」，不需要任何音效檔）
+// 槍聲 = 尖銳的爆裂（高頻噪音）+ 厚實的爆炸（低頻噪音）+ 低頻重擊（很低的聲音快速變低）+ 迴音
+// ======================================================
+let audioCtx = null, master = null, reverbIn = null, noiseBuf = null, whirOsc = null, whirGain = null;
+let laserOscA = null, laserOscB = null, laserSub = null, laserGain = null, laserNoiseGain = null;
+let muted = false;
+
+function initAudio() {
+  if (audioCtx) return;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = audioCtx;
+    // 總音量 → 壓縮器（讓大聲的槍聲更有「爆」的力道又不會破音）→ 喇叭
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -16; comp.knee.value = 10; comp.ratio.value = 8;
+    comp.attack.value = 0.002; comp.release.value = 0.2;
+    master = ctx.createGain();
+    master.gain.value = muted ? 0 : 0.9;
+    master.connect(comp); comp.connect(ctx.destination);
+    // 白噪音（槍聲的「啪」聲就是用噪音做的）
+    noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const nd = noiseBuf.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    // 迴音（模擬在空曠場地的迴響）：用「越來越小聲的噪音」當作迴音的形狀
+    const len = Math.floor(ctx.sampleRate * 1.6);
+    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    }
+    const conv = ctx.createConvolver(); conv.buffer = ir;
+    const revOut = ctx.createGain(); revOut.gain.value = 0.55;
+    reverbIn = ctx.createGain();
+    reverbIn.connect(conv); conv.connect(revOut); revOut.connect(master);
+    // 加特林槍管旋轉的嗡嗡聲（一直在播，但音量跟著轉速變化）
+    whirOsc = ctx.createOscillator(); whirOsc.type = "sawtooth"; whirOsc.frequency.value = 30;
+    const wf = ctx.createBiquadFilter(); wf.type = "lowpass"; wf.frequency.value = 420;
+    whirGain = ctx.createGain(); whirGain.gain.value = 0;
+    whirOsc.connect(wf); wf.connect(whirGain); whirGain.connect(master);
+    whirOsc.start();
+    // 雷射持續音：兩個音高有一點點差距的波（疊起來會「滋滋滋」震盪）+ 低頻 + 快速顫音 + 高頻噪音
+    laserOscA = ctx.createOscillator(); laserOscA.type = "sawtooth"; laserOscA.frequency.value = 200;
+    laserOscB = ctx.createOscillator(); laserOscB.type = "square"; laserOscB.frequency.value = 203;
+    laserSub = ctx.createOscillator(); laserSub.type = "sine"; laserSub.frequency.value = 100;
+    const lf = ctx.createBiquadFilter(); lf.type = "lowpass"; lf.frequency.value = 2200; lf.Q.value = 6;
+    const trem = ctx.createGain(); trem.gain.value = 0.7;
+    const lfo = ctx.createOscillator(); lfo.type = "sine"; lfo.frequency.value = 22;     // 顫音的速度
+    const lfoDepth = ctx.createGain(); lfoDepth.gain.value = 0.3;
+    lfo.connect(lfoDepth); lfoDepth.connect(trem.gain);
+    laserGain = ctx.createGain(); laserGain.gain.value = 0;
+    laserOscA.connect(lf); laserOscB.connect(lf); laserSub.connect(lf);
+    lf.connect(trem); trem.connect(laserGain);
+    const ns = ctx.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
+    const nf = ctx.createBiquadFilter(); nf.type = "highpass"; nf.frequency.value = 3500;
+    laserNoiseGain = ctx.createGain(); laserNoiseGain.gain.value = 0;
+    ns.connect(nf); nf.connect(laserNoiseGain); laserNoiseGain.connect(laserGain);
+    laserGain.connect(master);
+    const lsend = ctx.createGain(); lsend.gain.value = 0.15;
+    laserGain.connect(lsend); lsend.connect(reverbIn);
+    [laserOscA, laserOscB, laserSub, lfo, ns].forEach(n => n.start());
+  } catch (e) { audioCtx = null; }
+}
+
+// 把聲音接到輸出：可以設定左右聲道位置（pan）與送進迴音的比例（reverb）
+function out(node, o) {
+  let last = node;
+  if (o.pan !== undefined && audioCtx.createStereoPanner) {
+    const p = audioCtx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, o.pan));
+    node.connect(p); last = p;
+  }
+  last.connect(master);
+  if (o.reverb) {
+    const send = audioCtx.createGain();
+    send.gain.value = o.reverb;
+    last.connect(send); send.connect(reverbIn);
+  }
+}
+
+// 一小段噪音（經過濾波器，音量快速變小）
+function noise(o) {
+  if (!audioCtx) return;
+  const ctx = audioCtx, t = ctx.currentTime + (o.delay || 0);
+  const src = ctx.createBufferSource(); src.buffer = noiseBuf;
+  const f = ctx.createBiquadFilter(); f.type = o.type || "lowpass"; f.Q.value = o.q || 0.7;
+  f.frequency.setValueAtTime(o.freq || 1000, t);
+  if (o.freqEnd) f.frequency.exponentialRampToValueAtTime(o.freqEnd, t + o.dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(o.vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + o.dur);
+  src.connect(f); f.connect(g); out(g, o);
+  src.start(t, Math.random() * 0.5);
+  src.stop(t + o.dur + 0.02);
+}
+
+// 一個音（音高會從 freq 快速滑到 freqEnd，像「咚」的一聲）
+function tone(o) {
+  if (!audioCtx) return;
+  const ctx = audioCtx, t = ctx.currentTime + (o.delay || 0);
+  const osc = ctx.createOscillator(); osc.type = o.type || "sine";
+  osc.frequency.setValueAtTime(o.freq, t);
+  osc.frequency.exponentialRampToValueAtTime(o.freqEnd, t + o.dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(o.vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + o.dur);
+  osc.connect(g); out(g, o);
+  osc.start(t); osc.stop(t + o.dur + 0.02);
+}
+
+// 步槍槍聲（敵人開槍也用這個，只是比較小聲、比較悶、左右位置不同）
+function playRifleShot(opt) {
+  if (!audioCtx) return;
+  const v = (opt && opt.vol) || 1, pan = opt ? opt.pan : undefined, far = (opt && opt.far) || 0;
+  const lp = 9000 - 7000 * far;                       // 越遠，高頻越少、聲音越悶
+  noise({ type: "highpass", freq: 1200, dur: 0.09, vol: 0.9 * v * (1 - 0.7 * far), pan, reverb: 0.5 });   // 尖銳的爆裂
+  noise({ type: "lowpass", freq: lp, freqEnd: Math.max(200, lp * 0.15), dur: 0.3, vol: 0.9 * v, pan, reverb: 0.6 });   // 厚實的爆炸
+  tone({ type: "sine", freq: 170, freqEnd: 42, dur: 0.4, vol: 1.0 * v, pan, reverb: 0.3 });   // 低頻重擊
+}
+
+// 加特林槍聲：每一發短促一點（因為一秒要響十幾次），並隨機改變音高避免機械感
+function playGatlingShot() {
+  if (!audioCtx) return;
+  const r = 0.9 + Math.random() * 0.2;
+  noise({ type: "bandpass", freq: 1800 * r, q: 0.8, dur: 0.05, vol: 0.5, reverb: 0.1 });
+  noise({ type: "lowpass", freq: 1500, freqEnd: 300, dur: 0.12, vol: 0.45, reverb: 0.12 });
+  tone({ type: "sine", freq: 120 * r, freqEnd: 55, dur: 0.1, vol: 0.55 });
+}
+
+// 敵人開槍：依距離決定音量與悶的程度，依方向決定左右聲道
+function playEnemyShot(ex, ez, dist) {
+  const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
+  const pan = (ex * rx + ez * rz) / Math.max(dist, 0.001);
+  playRifleShot({ vol: 0.6 / (1 + dist * 0.12), pan, far: Math.min(1, dist / 30) });
+}
+
+function playHit(isHead) {                              // 打中敵人
+  noise({ type: "lowpass", freq: 700, dur: 0.08, vol: 0.5 });
+  tone({ type: "sine", freq: 140, freqEnd: 70, dur: 0.08, vol: 0.5 });
+  if (isHead) {                                          // 爆頭多一聲清脆的「叮」
+    tone({ type: "triangle", freq: 1400, freqEnd: 900, dur: 0.12, vol: 0.25 });
+    noise({ type: "highpass", freq: 3000, dur: 0.04, vol: 0.3 });
+  }
+}
+function playKill() {                                    // 擊倒敵人
+  tone({ type: "sine", freq: 200, freqEnd: 50, dur: 0.3, vol: 0.5 });
+  noise({ type: "lowpass", freq: 500, dur: 0.25, vol: 0.4 });
+}
+function playHurt() {                                    // 玩家被打到（悶悶的重擊）
+  tone({ type: "sine", freq: 90, freqEnd: 40, dur: 0.35, vol: 0.9 });
+  noise({ type: "lowpass", freq: 400, dur: 0.2, vol: 0.6 });
+}
+function playRicochet() {                                // 子彈打在牆上的「叮」
+  noise({ type: "bandpass", freq: 3500, q: 8, dur: 0.12, vol: 0.25 });
+  tone({ type: "sine", freq: 2600, freqEnd: 1800, dur: 0.08, vol: 0.06 });
+}
+function playReload(start) {                             // 換彈：開始與完成各有一聲
+  if (!audioCtx) return;
+  if (weaponKey === "rifle") {
+    if (start) { noise({ type: "bandpass", freq: 2500, q: 2, dur: 0.04, vol: 0.5 }); tone({ type: "triangle", freq: 300, freqEnd: 120, dur: 0.08, vol: 0.3 }); }
+    else { [0, 0.09].forEach(d => { noise({ type: "highpass", freq: 2000, dur: 0.04, vol: 0.6, delay: d }); tone({ type: "triangle", freq: 320, freqEnd: 110, dur: 0.06, vol: 0.3, delay: d }); }); }
+  } else {
+    if (start) { tone({ type: "sine", freq: 90, freqEnd: 50, dur: 0.15, vol: 0.6 }); noise({ type: "bandpass", freq: 1200, q: 1, dur: 0.05, vol: 0.5 }); }
+    else { tone({ type: "sine", freq: 70, freqEnd: 40, dur: 0.25, vol: 0.8 }); [0, 0.12].forEach(d => noise({ type: "highpass", freq: 1800, dur: 0.05, vol: 0.5, delay: d })); }
+  }
+}
+
+// 雷射開始：向上掃高的「咻」+ 低頻重擊；雷射結束：往下掉的「嗚～」能量洩掉的聲音
+function playLaserStart() {
+  tone({ type: "sawtooth", freq: 250, freqEnd: 2200, dur: 0.18, vol: 0.3, reverb: 0.3 });
+  tone({ type: "sine", freq: 90, freqEnd: 40, dur: 0.25, vol: 0.6 });
+  noise({ type: "highpass", freq: 3000, dur: 0.1, vol: 0.3 });
+}
+function playLaserStop() {
+  tone({ type: "sawtooth", freq: 1200, freqEnd: 90, dur: 0.3, vol: 0.28, reverb: 0.3 });
+  noise({ type: "lowpass", freq: 800, dur: 0.2, vol: 0.3 });
+}
+// 雷射持續音：開著就持續播放，按越久音調越高，打到敵人時「滋滋」的噪音聲變大
+function updateLaserSound(on, held, hitting) {
+  if (!audioCtx || !laserGain) return;
+  const t = audioCtx.currentTime;
+  const f = 200 + Math.min(1, held / 1.2) * 90;
+  laserGain.gain.setTargetAtTime(on ? 0.2 : 0, t, on ? 0.03 : 0.08);
+  laserOscA.frequency.setTargetAtTime(f, t, 0.05);
+  laserOscB.frequency.setTargetAtTime(f * 1.012, t, 0.05);
+  laserSub.frequency.setTargetAtTime(f / 2, t, 0.05);
+  laserNoiseGain.gain.setTargetAtTime(on ? (hitting ? 0.35 : 0.08) : 0, t, 0.05);
+}
+
+// 加特林槍管旋轉聲：轉速越快，音量與音調越高
+function updateWhir(s) {
+  if (!audioCtx || !whirGain) return;
+  const t = audioCtx.currentTime;
+  whirGain.gain.setTargetAtTime(s * 0.1, t, 0.05);
+  whirOsc.frequency.setTargetAtTime(28 + s * 120, t, 0.05);
+}
+
+// ======================================================
+// 九、介面（HUD）與遊戲流程
+// ======================================================
+function updateHUD() {
+  $("hp-text").textContent = Math.max(0, Math.ceil(player.hp));
+  $("hp-fill").style.width = Math.max(0, player.hp) + "%";
+  $("hp-fill").style.background = player.hp > 50 ? "#3ddc4a" : player.hp > 25 ? "#ffb020" : "#ff3b3b";
+  $("score").textContent = score;
+  $("wave").textContent = wave;
+  $("best").textContent = best;
+  $("ammo").textContent = W().infinite ? "∞" : reloading ? "…" : ammo;
+  $("maxammo").textContent = W().infinite ? "∞" : W().maxAmmo;
+  const slots = [];
+  if (gatlingUnlocked) slots.push("[1] 步槍", "[2] 加特林");
+  if (laserUnlocked) slots.push("[3] 雷射槍");
+  $("weapon").textContent = W().name + (slots.length ? "　" + slots.join(" ") : "");
+}
+
+function showMessage(text, now, seconds = 2) {
+  $("message").textContent = text;
+  $("message").style.display = "block";
+  msgUntil = now + seconds;
+}
+
+function showHUD(on) {
+  document.querySelectorAll(".hud").forEach(el => (el.style.display = on ? "block" : "none"));
+  $("crosshair").style.display = on ? "block" : "none";
+  if (on) $("message").style.display = "none";
+}
+
+function resetAds() {
+  aimHeld = false; ads = 0;
+  camera.fov = FOV_NORMAL;
+  camera.updateProjectionMatrix();
+  $("scope").style.opacity = 0;
+  $("crosshair").classList.remove("ads");
+}
+
+function showOverlay(title, subtitle, buttonText) {
+  resetAds();
+  $("title").textContent = title;
+  $("subtitle").innerHTML = subtitle;
+  $("startBtn").textContent = buttonText;
+  $("overlay").style.display = "flex";
+  showHUD(false);
+}
+
+function startGame() {
+  initAudio();
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  enemies.forEach(e => removeEnemy(e));
+  enemies = [];
+  dying.forEach(d => removeEnemy(d.e));
+  dying = [];
+  enemyBullets.forEach(removeEnemyBullet);
+  enemyBullets = [];
+  player.x = 0; player.z = 20; player.yaw = 0; player.pitch = 0; player.hp = 100;
+  score = 0; kills = 0; wave = 1;
+  resetAds();
+  weaponKey = "rifle"; gatlingUnlocked = false; laserUnlocked = false; spin = 0;
+  laserOn = false; laserHeld = 0; laserImpact = false;
+  ammoStore = { rifle: WEAPONS.rifle.maxAmmo, gatling: WEAPONS.gatling.maxAmmo, laser: Infinity };
+  ammo = WEAPONS.rifle.maxAmmo; reloading = false; firing = false; spawnTimer = 1;
+  gun.visible = true; gatlingGun.visible = false; laserGun.visible = false;
+  state = "playing";
+  $("overlay").style.display = "none";
+  showHUD(true);
+  updateHUD();
+  tryLock();
+}
+
+function resumeGame() {
+  state = "playing";
+  $("overlay").style.display = "none";
+  showHUD(true);
+  tryLock();
+}
+
+function gameOver() {
+  state = "over";
+  firing = false;
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem("fps-best", String(best)); } catch (e) {}
+  }
+  if (document.pointerLockElement) document.exitPointerLock();
+  showOverlay("遊戲結束", "你的分數：<b>" + score + "</b>　最高分：<b>" + best + "</b><br>撐到第 " + wave + " 波，擊倒 " + kills + " 隻敵人", "再玩一次");
+}
+
+// ======================================================
+// 十、鍵盤與滑鼠事件
+// ======================================================
+$("startBtn").addEventListener("click", () => {
+  if (state === "paused") resumeGame(); else startGame();
+});
+
+// 嘗試鎖定滑鼠（第一人稱遊戲需要）；失敗就改用一般滑鼠模式
+function tryLock() {
+  try {
+    const p = renderer.domElement.requestPointerLock();
+    if (p && p.catch) p.catch(() => useNoLockMode());
+  } catch (e) { useNoLockMode(); }
+}
+function useNoLockMode() {
+  if (noLock) return;
+  noLock = true;
+  if (state === "playing") showMessage("無法鎖定滑鼠，改用一般模式（按 Esc 或 P 暫停）", clock.getElapsedTime(), 4);
+}
+
+document.addEventListener("pointerlockchange", () => {
+  // 玩到一半滑鼠被釋放（按 Esc）→ 暫停
+  if (!document.pointerLockElement && state === "playing" && !noLock) {
+    state = "paused";
+    firing = false;
+    showOverlay("暫停", "按下按鈕回到遊戲", "繼續遊戲");
+  }
+});
+document.addEventListener("pointerlockerror", useNoLockMode);
+
+function pauseGame() {
+  state = "paused";
+  firing = false;
+  showOverlay("暫停", "按下按鈕回到遊戲", "繼續遊戲");
+}
+
+document.addEventListener("mousemove", e => {
+  if (state !== "playing" || !(document.pointerLockElement || noLock)) return;
+  const sens = 0.0022 * (1 - 0.4 * ads);            // 開鏡時視角轉得慢一點，比較好瞄準
+  player.yaw -= e.movementX * sens;
+  player.pitch -= e.movementY * sens;
+  player.pitch = Math.max(-1.5, Math.min(1.5, player.pitch));   // 不能抬頭或低頭超過 90 度
+});
+document.addEventListener("mousedown", e => {
+  if (state !== "playing") return;
+  if (e.button === 0) firing = true;
+  if (e.button === 2) aimHeld = true;               // 右鍵：開鏡
+});
+document.addEventListener("mouseup", e => {
+  if (e.button === 0) firing = false;
+  if (e.button === 2) aimHeld = false;
+});
+document.addEventListener("contextmenu", e => e.preventDefault());   // 不要跳出右鍵選單
+document.addEventListener("keydown", e => {
+  keys[e.code] = true;
+  if ((e.code === "Escape" || e.code === "KeyP") && state === "playing" && noLock) pauseGame();
+  if (e.code === "KeyM") {
+    muted = !muted;
+    if (master) master.gain.value = muted ? 0 : 0.9;
+    if (state === "playing") showMessage(muted ? "已靜音" : "聲音開啟", clock.getElapsedTime(), 1);
+  }
+  if (e.code === "KeyR" && state === "playing") startReload(clock.getElapsedTime());
+  if (state === "playing" && e.code === "Digit1") switchWeapon("rifle", clock.getElapsedTime());
+  if (state === "playing" && e.code === "Digit2") {
+    if (gatlingUnlocked) switchWeapon("gatling", clock.getElapsedTime());
+    else showMessage("分數達到 " + GATLING_UNLOCK_SCORE + " 才能解鎖加特林", clock.getElapsedTime(), 1.5);
+  }
+  if (state === "playing" && e.code === "Digit3") {
+    if (laserUnlocked) switchWeapon("laser", clock.getElapsedTime());
+    else showMessage("分數達到 " + LASER_UNLOCK_SCORE + " 才能解鎖雷射槍", clock.getElapsedTime(), 1.5);
+  }
+});
+document.addEventListener("keyup", e => { keys[e.code] = false; });
+window.addEventListener("blur", () => { firing = false; aimHeld = false; for (const k in keys) keys[k] = false; });
+window.addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ======================================================
+// 十一、遊戲主迴圈（每一幀都會執行一次）
+// ======================================================
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const now = clock.getElapsedTime();
+
+  if (state === "playing") {
+    updatePlayer(dt);
+    updateSpawning(dt);
+    updateEnemies(dt, now);
+    updateEnemyBullets(dt);
+    updateDying(dt);
+    // 加特林：按住左鍵槍管會越轉越快，轉夠快才開始射擊
+    const spinning = weaponKey === "gatling" && firing && !reloading && ammo > 0;
+    spin = spinning ? Math.min(1, spin + dt / 0.4) : Math.max(0, spin - dt / 0.9);
+    gatlingSpinner.rotation.z += spin * dt * 35;
+    // 雷射槍：按住左鍵持續發射，放開才停止
+    const laserWant = weaponKey === "laser" && firing;
+    if (laserWant && !laserOn) { laserOn = true; laserHeld = 0; playLaserStart(); }
+    if (!laserWant && laserOn) { laserOn = false; playLaserStop(); }
+    if (laserOn) { laserHeld += dt; fireLaser(dt, now); recoil = 0.012; }
+    if (reloading && now >= reloadEnd) { reloading = false; ammo = W().maxAmmo; playReload(false); updateHUD(); }
+    if (ammo === 0 && !reloading) startReload(now);
+    if (weaponKey !== "laser" && firing && !reloading && ammo > 0 && now >= nextShot && (weaponKey === "rifle" || spin >= 0.85)) shoot(now);
+    if (msgUntil && now > msgUntil) { $("message").style.display = "none"; msgUntil = 0; }
+
+    // 槍的動畫：後座力、走路時輕微晃動、換彈時把槍壓低
+    recoil = Math.max(0, recoil - dt * 0.5);
+    gunPose += ((reloading ? 1 : 0) - gunPose) * Math.min(1, dt * 10);
+    if (playerMoving) bobT += dt * 9;
+    const bob = playerMoving ? 1 : 0;
+    // 開鏡（只有步槍）：按住右鍵視野拉近、槍移到正中央；換彈時不能開鏡
+    const adsTarget = aimHeld && weaponKey === "rifle" && !reloading ? 1 : 0;
+    ads += (adsTarget - ads) * Math.min(1, dt * 12);
+    const fov = FOV_NORMAL + (FOV_ADS - FOV_NORMAL) * ads;
+    if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    $("scope").style.opacity = ads * 0.8;
+    $("crosshair").classList.toggle("ads", ads > 0.5);
+
+    const g = cur(), base = g.userData.base;
+    const k = weaponKey === "rifle" ? ads : 0;
+    const bobAmt = bob * (1 - k);
+    g.position.x = base.x + (ADS_POS.x - base.x) * k + Math.sin(bobT) * 0.008 * bobAmt + ((weaponKey === "gatling" && firing) || laserOn ? (Math.random() - 0.5) * 0.006 : 0);
+    g.position.y = base.y + (ADS_POS.y - base.y) * k - 0.22 * gunPose + Math.abs(Math.sin(bobT)) * 0.01 * bobAmt;
+    g.position.z = base.z + (ADS_POS.z - base.z) * k + recoil;
+    g.rotation.x = -0.7 * gunPose;
+  }
+  if (state !== "playing" && laserOn) { laserOn = false; playLaserStop(); }   // 暫停或結束時雷射要關掉
+  if (!laserOn) { laserImpact = false; laserHitting = false; }
+  updateLaserVisuals(dt, now);
+  updateLaserSound(laserOn, laserHeld, laserHitting);
+  updateWhir(state === "playing" && weaponKey === "gatling" ? spin : 0);
+  sky.position.copy(camera.position);       // 天空永遠跟著玩家
+  updateEffects(now);
+  renderer.render(scene, camera);
+}
+
+// 一開始先把鏡頭放在場地裡，選單後面就能看到場景
+camera.position.set(player.x, 1.6, player.z);
+updateHUD();
+showHUD(false);
+loop();
+</script>
+</body>
+</html>
